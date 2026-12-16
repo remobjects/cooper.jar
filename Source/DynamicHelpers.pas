@@ -245,6 +245,92 @@ type
       exit nil;
     end;
 
+    // Tags distinguish null, strings (including empty strings), booleans and
+    // numeric defaults without relying on the current locale.
+    method DecodeDefault(aText: String): Object;
+    begin
+      case aText[0] of
+        'N': exit nil;
+        'S': exit aText.substring(1);
+        'B': exit aText = 'B1';
+        'i': exit java.lang.Byte.valueOf(aText.substring(1));
+        'h': exit java.lang.Short.valueOf(aText.substring(1));
+        'I': exit java.lang.Integer.valueOf(aText.substring(1));
+        'L': exit java.lang.Long.valueOf(aText.substring(1));
+        'u': exit new UnsignedByte(aText.substring(1));
+        'v': exit new UnsignedShort(aText.substring(1));
+        'U': exit new UnsignedInteger(aText.substring(1));
+        'V': exit new UnsignedLong(aText.substring(1));
+        'F': exit java.lang.Float.valueOf(aText.substring(1));
+        'D': exit java.lang.Double.valueOf(aText.substring(1));
+        'C': exit java.lang.Character.valueOf(Char(java.lang.Integer.parseInt(aText.substring(1))));
+      end;
+      raise new DynamicInvokeException('Invalid optional parameter metadata');
+    end;
+
+    // Bind already evaluated values to source parameters. Never mutate the
+    // caller's array: another overload may need a different parameter order.
+    method BindArguments(aMethod: &Method; aArgs: array of Object; aNames: array of String; aBound: VarParameter<array of Object>): Boolean;
+    begin
+      var lCount := length(aMethod.getParameterTypes);
+      var lMetadata := DynamicArguments(aMethod.getAnnotation(typeOf(DynamicArguments)));
+      var lParameterNames := new String[lCount];
+      var lDefaults := new String[lCount];
+      if lMetadata <> nil then begin
+        lParameterNames := lMetadata.names;
+        lDefaults := lMetadata.defaults;
+        if (length(lParameterNames) <> lCount) or (length(lDefaults) <> lCount) then
+          raise new DynamicInvokeException('Invalid dynamic parameter metadata');
+      end else begin
+        // Ordinary Java methods can expose real names through MethodParameters.
+        // Synthetic arg0 names are never accepted as source keyword names.
+        var lParameters := aMethod.getParameters;
+        for j: Integer := 0 to lCount - 1 do
+          if lParameters[j].isNamePresent then lParameterNames[j] := lParameters[j].getName;
+      end;
+      if length(aArgs) > lCount then exit false;
+      aBound.Value := new Object[lCount];
+      var lAssigned := new Boolean[lCount];
+      var lNamed := false;
+      for i: Integer := 0 to length(aArgs) - 1 do begin
+        var lName := if aNames = nil then nil else aNames[i];
+        var lSlot := i;
+        if (lName <> nil) and (lName <> '') then begin
+          lNamed := true;
+          lSlot := -1;
+          for j: Integer := 0 to lCount - 1 do
+            if lParameterNames[j] = lName then begin lSlot := j; break; end;
+        end else if lNamed then exit false;
+        if (lSlot < 0) or (lSlot >= lCount) then exit false;
+        if lAssigned[lSlot] then exit false;
+        lAssigned[lSlot] := true;
+        aBound.Value[lSlot] := aArgs[i];
+      end;
+      for j: Integer := 0 to lCount - 1 do
+        if not lAssigned[j] then begin
+          if (lDefaults[j] = nil) or (lDefaults[j] = '') then exit false;
+          aBound.Value[j] := DecodeDefault(lDefaults[j]);
+        end;
+      exit true;
+    end;
+
+    // Give each overload its own bound values, then reuse the established
+    // null/type checks and numeric conversions without changing caller values.
+    method FindBoundMatch(aGroup: DynamicMethodGroup; aArgs: array of Object; aNames: array of String; aBound: VarParameter<array of Object>): &Method;
+    begin
+      for i: Integer := 0 to aGroup.Count - 1 do begin
+        var lMethod := aGroup[i];
+        var lCandidate := new VarParameter<array of Object>;
+        if not BindArguments(lMethod, aArgs, aNames, lCandidate) then continue;
+        var lOnly := new ArrayList<&Method>;
+        lOnly.add(lMethod);
+        if FindBestMatch(new DynamicMethodGroup(aGroup.Inst, lOnly), lCandidate.Value) <> nil then begin
+          aBound.Value := lCandidate.Value;
+          exit lMethod;
+        end;
+      end;
+      exit nil;
+    end;
   public
     method GetMember(aInstance: Object; aName: String; aGetFlags: Integer; aArgs: array of Object): Object;
     begin
@@ -371,6 +457,35 @@ type
         raise new DynamicInvokeException('No element with this name: '+aName);
       end;
       exit Invoke(new DynamicMethodGroup(aInstance, lRes), aGetFlags, aArgs);
+    end;
+
+    // This overload receives Python keyword names in source order. Keep the
+    // four-argument entry point unchanged for existing compiled callers.
+    method Invoke(aInstance: Object; aName: String; aGetFlags: Integer; aArgs: array of Object; aNames: array of String): Object;
+    begin
+      if (aNames <> nil) and (length(aNames) <> length(aArgs)) then
+        raise new DynamicInvokeException('Argument name/value count mismatch');
+      var lDynamic := IDynamicObject(aInstance);
+      if lDynamic <> nil then begin
+        var lHasNames := false;
+        if aNames <> nil then for each lName in aNames do
+          if (lName <> nil) and (lName <> '') then lHasNames := true;
+        if lHasNames then
+          raise new DynamicInvokeException('Dynamic object does not support named arguments');
+        exit lDynamic.Invoke(aName, aGetFlags, aArgs);
+      end;
+
+      var lTarget := if aName = nil then aInstance else GetMember(aInstance, aName, aGetFlags or Integer(DynamicGetFlags.FollowedByCall), nil);
+      var lGroup := DynamicMethodGroup(lTarget);
+
+      if lGroup = nil then
+        lGroup := GetMember(lTarget, 'Invoke', Integer(DynamicGetFlags.FollowedByCall), nil) as DynamicMethodGroup;
+      if lGroup = nil then raise new DynamicInvokeException('No overload with these parameters');
+      var lBound := new VarParameter<array of Object>;
+      var lMethod := FindBoundMatch(lGroup, aArgs, aNames, lBound);
+      if lMethod = nil then raise new DynamicInvokeException('No overload with these parameters');
+      lMethod.Accessible := true;
+      exit lMethod.invoke(if lGroup.Inst is &Class then nil else lGroup.Inst, lBound.Value);
     end;
 
     method Invoke(aInstance: Object; aName: String; aGetFlags: Integer; aArgs: array of Object): Object;

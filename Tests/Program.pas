@@ -1,4 +1,5 @@
-// Positive dynamic invocation/indexing guards; null references bind and null primitive arguments are rejected.
+// Positive dynamic invocation/indexing/default/keyword guards and negative
+// null-primitive/invalid-keyword guards exercise the runtime reflection binder.
 namespace Cooper.DynamicHelpersFixture;
 
 uses
@@ -7,6 +8,14 @@ uses
 type
   Program = public class
   public
+    class method ExpectRejected(target: Object; args: array of Object; names: array of String);
+    begin
+      var rejected := false;
+      try DynamicHelpers.Invoke(target, 'Pair', 2, args, names);
+      except on DynamicInvokeException do rejected := true; end;
+      if not rejected then raise new Exception('Invalid argument binding was accepted');
+    end;
+
     class method Main(aArgs: array of String): Int32;
     begin
       var lTarget := new DynamicInvokeTarget;
@@ -45,12 +54,27 @@ type
       if String(lMap.get('sun')) <> 'four' then
         raise new Exception('Dynamic map indexing did not write the key');
 
+      if String(DynamicHelpers.Invoke(lTarget, 'Optional', 2, [String('A')], [''])) <> 'A/DEFAULT' then
+        raise new Exception('Optional default was not supplied');
+      if String(DynamicHelpers.Invoke(lTarget, 'Pair', 2, [String('B'), String('A')], ['second', 'first'])) <> 'A/B' then
+        raise new Exception('Keyword values were treated as positional');
+      if String(DynamicHelpers.Invoke(lTarget, 'Pair', 2, [String('A'), String('B')])) <> 'A/B' then
+        raise new Exception('Legacy positional ABI changed');
+      ExpectRejected(lTarget, [String('A'), String('B')], ['first', 'unknown']);
+      ExpectRejected(lTarget, [String('A'), String('B')], ['', 'first']);
+      ExpectRejected(lTarget, [String('B')], ['second']);
+
       result := 0;
     end;
   end;
 
   DynamicInvokeTarget = public class
   public
+    method Pair(first, second: String): String;
+    begin exit first + '/' + second; end;
+    method Optional(first: String; second: String := 'DEFAULT'): String;
+    begin exit first + '/' + second; end;
+
     method AcceptObject(aValue: Object): String;
     begin
       if aValue = nil then

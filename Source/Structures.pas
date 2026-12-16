@@ -11,6 +11,14 @@ type
     Value: T; // KEEP as variable
   end;
 
+  // Retain source parameter names and tagged constant defaults for dynamic
+  // library calls; debug local-variable tables are not a runtime contract.
+  [java.lang.annotation.Retention(value := java.lang.annotation.RetentionPolicy.RUNTIME)]
+  DynamicArguments = public interface(java.lang.annotation.Annotation)
+    method names: array of String;
+    method defaults: array of String;
+  end;
+
   ObsoleteMarker = public interface(java.lang.annotation.Annotation)
     method message: String;
     method fatal: Boolean;
