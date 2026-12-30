@@ -10,7 +10,7 @@ type
   TaskState = enum(Created, Queued, Started, Done) of Integer;
   Task = public class(Runnable)
   assembly
-    fState: TaskState;
+    fState: TaskState; volatile;
     fException: Throwable;
     fAsyncState: Object;
     fDelegate: Object; // callable<T>; runnable
@@ -191,23 +191,24 @@ end;
 
 method Task.AddOrRunContinueWith(aTask: Task);
 begin
-  var lDone := false;
-  if fState = TaskState.Done then lDone := true
-  else locking self do begin
-    if fState = TaskState.Done then lDone := true
-    else begin
-      if fDoneHandlers = nil then fDoneHandlers := aTask
-      else begin
-        var lNew := new ArrayList();
-        lNew.add(fDoneHandlers);
-        lNew.add(aTask);
-        fDoneHandlers := lNew;
-      end;
+  // Done detaches the pending handlers under this same lock.
+  locking fLock do begin
+    if fState <> TaskState.Done then begin
+      if fDoneHandlers = nil then
+        fDoneHandlers := aTask
+      else if fDoneHandlers is Task then begin
+        var lList := new ArrayList<Task>;
+        lList.add(Task(fDoneHandlers));
+        lList.add(aTask);
+        fDoneHandlers := lList;
+      end
+      else
+        ArrayList<Task>(fDoneHandlers).add(aTask);
+      exit;
     end;
   end;
-  if lDone then begin
-    aTask.run;
-  end;
+  // A late continuation can register more work or wait on another task.
+  aTask.run;
 end;
 
 method Task.Wait;
