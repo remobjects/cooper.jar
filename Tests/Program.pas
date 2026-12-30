@@ -1,11 +1,17 @@
 // Positive dynamic invocation/indexing/default/keyword guards and negative
 // null-primitive/invalid-keyword guards exercise the runtime reflection binder.
+// Check erased array copies for independent records and shared object slots.
 namespace Cooper.DynamicHelpersFixture;
 
 uses
   RemObjects.Elements.System;
 
 type
+  Sample = record
+  public
+    Value: Integer;
+  end;
+
   Program = public class
   public
     class method ExpectRejected(target: Object; args: array of Object; names: array of String);
@@ -18,7 +24,18 @@ type
 
     class method Main(aArgs: array of String): Int32;
     begin
+      var lSamples := new Sample[2];
+      lSamples[0].Value := 8;
+      var lRaw := lSamples.clone;
+      ArrayUtils.copyRecordSlots(array of Object(lRaw));
+      var lCopy := array of Sample(lRaw);
+      lCopy[0].Value := 11;
+      if (lSamples[0].Value <> 8) or (lCopy[0].Value <> 11) then
+        raise new Exception('Erased array copy aliased record slots');
       var lTarget := new DynamicInvokeTarget;
+      var lObjects: array of Object := [lTarget, nil];
+      if ArrayUtils.copyRecordSlots(lObjects)[0] <> lTarget then
+        raise new Exception('Object reference was copied as a record');
       var lObjectResult := DynamicHelpers.Invoke(lTarget, 'AcceptObject', 0, [new Object]);
       if String(lObjectResult) ≠ 'object' then
         raise new Exception('Object argument did not resolve through DynamicHelpers');

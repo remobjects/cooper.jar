@@ -20,6 +20,21 @@ type
     class method asIterableUnsigned(x: array of Int16): sequence of remobjects.elements.system.UnsignedShort; iterator;
 
     class method asIterable<T>(x: array of T): sequence of T; iterator;
+    // Array.clone has already preserved the component type and array identity
+    // semantics. Only records need independent wrappers. Resolve the copy
+    // constructor once per array, including for package-private record types.
+    class method copyRecordSlots(aCopy: array of Object): array of Object;
+    begin
+      if (aCopy = nil) or (length(aCopy) = 0) then exit aCopy;
+      var lType := aCopy.getClass.getComponentType;
+      if lType.getAnnotation(typeOf(RecordType)) = nil then exit aCopy;
+      var lCopy := lType.getDeclaredConstructor(lType);
+      lCopy.setAccessible(true);
+      for i: Integer := 0 to length(aCopy) - 1 do
+        if aCopy[i] <> nil then aCopy[i] := lCopy.newInstance(aCopy[i]);
+      exit aCopy;
+    end;
+
     class method fill(a: array of Object; val: Object);
     begin
       var ct := if val <> nil then val.getClass().getDeclaredConstructor();

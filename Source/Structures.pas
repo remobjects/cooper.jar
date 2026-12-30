@@ -30,6 +30,8 @@ type
   ValueTypeParameter = public interface(java.lang.annotation.Annotation)
   end;
 
+  // Erased array copies must distinguish record wrappers from references.
+  [java.lang.annotation.Retention(value := java.lang.annotation.RetentionPolicy.RUNTIME)]
   RecordType = public interface(java.lang.annotation.Annotation)
   end;
 
